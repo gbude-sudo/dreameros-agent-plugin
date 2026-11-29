@@ -44,7 +44,11 @@ def verify_platform_signature(path: Path, artifact: dict, *, system: str | None 
         subject = artifact.get("authenticode_subject")
         if not subject:
             raise ManifestVerificationError("stable Windows artifact lacks Authenticode identity")
-        commands = [["powershell", "-NoProfile", "-Command", f"$s=Get-AuthenticodeSignature -LiteralPath '{str(path).replace("'", "''")}'; if($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notlike '*{str(subject).replace("'", "''")}*'){{exit 3}}"]]
+        # Escape outside the f-string: Python 3.11 does not accept the same
+        # quote type nested inside an f-string expression.
+        quoted_path = str(path).replace("'", "''")
+        quoted_subject = str(subject).replace("'", "''")
+        commands = [["powershell", "-NoProfile", "-Command", f"$s=Get-AuthenticodeSignature -LiteralPath '{quoted_path}'; if($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notlike '*{quoted_subject}*'){{exit 3}}"]]
     elif family == "darwin":
         if not artifact.get("notarized"):
             raise ManifestVerificationError("stable macOS artifact lacks notarization assertion")

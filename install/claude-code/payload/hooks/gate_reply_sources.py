@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hold a substantive reply that has no reading time, no source, or no next step.
 
-HC rule 2026-11-29 (DreamerOS memory ab2ffe07): every reply is checked up to
+Owner rule 2026-11-29: every reply is checked up to
 the minute, cites its sources, and ends with actionable next steps. Boot canon
 R1m and R29 rule 7 already say this. Prose alone did not make it fire, so this
 Stop hook checks the reply before it reaches HC.
@@ -87,7 +87,7 @@ def main() -> int:
     if not missing:
         return 0
     reason = (
-        "REPLY-SOURCES GATE (HC rule, memory ab2ffe07): this reply is missing "
+        "REPLY-SOURCES GATE: this reply is missing "
         + "; ".join(missing)
         + ". Take the reading now, cite where it came from, and end with the exact next step."
     )

@@ -42,7 +42,7 @@ class ReplySourcesGate(unittest.TestCase):
         self.assertIn("next steps", out["reason"])
 
     def test_file_line_counts_as_source_and_terminal_as_next_step(self):
-        reply = FILLER + " Read 2026-11-29T00:56 in gateway/app/x.py:35. TERMINAL: BLOCKED (owner HC)."
+        reply = FILLER + " Read 2026-11-29T00:56 in src/app/x.py:35. TERMINAL: BLOCKED (owner HC)."
         self.assertEqual(run_gate(reply), "")
 
     def test_short_reply_is_not_checked(self):
