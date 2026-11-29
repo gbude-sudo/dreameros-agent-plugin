@@ -73,6 +73,31 @@ def verify_manifest(
     return payload
 
 
+def _version_tuple(value) -> tuple[int, ...]:
+    """Parse "1.2.3" into (1, 2, 3). Anything else is refused, not guessed."""
+    parts = str(value).strip().split(".")
+    if not 1 <= len(parts) <= 4 or not all(part.isdigit() for part in parts):
+        raise ManifestVerificationError("manifest version is not a plain dotted number")
+    numbers = tuple(int(part) for part in parts)
+    return numbers + (0,) * (4 - len(numbers))
+
+
+def check_version_floor(manifest: dict, installed_version: str) -> None:
+    """Refuse a signed manifest that would move this install backwards.
+
+    A valid signature proves who published a release. It does not prove the
+    release is newer than the one installed. Without this check, an older
+    signed manifest that is still inside its expiry window installs an older
+    build.
+    """
+    installed = _version_tuple(installed_version)
+    offered = _version_tuple((manifest.get("agent") or {}).get("version"))
+    if offered < installed:
+        raise ManifestVerificationError("manifest offers an older agent version than the one installed")
+    if installed < _version_tuple(manifest.get("minimum_agent_version")):
+        raise ManifestVerificationError("installed agent is older than this manifest supports")
+
+
 def verify_artifact(path: Path, expected_sha256: str) -> None:
     if len(expected_sha256) != 64 or any(c not in "0123456789abcdef" for c in expected_sha256):
         raise ManifestVerificationError("artifact SHA-256 is malformed")
