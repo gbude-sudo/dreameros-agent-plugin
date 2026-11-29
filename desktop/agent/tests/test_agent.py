@@ -471,6 +471,21 @@ class DesktopAgentTests(unittest.TestCase):
         # DNS rebinding: the page's own name resolves to 127.0.0.1.
         self.assertEqual(self._relay_status({"Host": "evil.example:PORT"}), (403, 0))
 
+    def test_proxy_health_refuses_a_web_page(self):
+        server = ProxyServer(("127.0.0.1", 0), token_provider=lambda: "vault-token", installation_id="123e4567-e89b-12d3-a456-426614174000", agent_version="0.2.0")
+        import threading
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_port}/health"
+            local = httpx.get(base, timeout=2)
+            page = httpx.get(base, headers={"Origin": "https://evil.example"}, timeout=2)
+            rebound = httpx.get(base, headers={"Host": f"evil.example:{server.server_port}"}, timeout=2)
+        finally:
+            server.shutdown(); server.server_close(); thread.join(timeout=2)
+        self.assertEqual((local.status_code, page.status_code, rebound.status_code), (200, 403, 403))
+        self.assertEqual(local.json()["agent_version"], "0.2.0")
+
     def test_proxy_accepts_loopback_host_names(self):
         self.assertEqual(self._relay_status({"Host": "localhost:PORT"}), (200, 1))
         self.assertEqual(self._relay_status({}), (200, 1))

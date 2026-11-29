@@ -26,6 +26,12 @@ Config (environment):
   DREAMEROS_GATEWAY_URL   default https://dreameros-scs-gateway-production.up.railway.app
   DREAMEROS_TURN_CHECK_LOG  default ~/.claude/hook-state/dreameros-turn-check.log
   DREAMEROS_TURN_CHECK_TIMEOUT  seconds per call, default 8
+  DREAMEROS_TURN_CHECK    set to "off" to switch this check off on this
+                          machine. Nothing is sent. The hook says so in one
+                          line, so the absence is visible.
+  DREAMEROS_TURN_CHECK_SEND_PROMPT  set to "off" to keep the message text on
+                          this machine. The continuity read still runs; the
+                          memory search is skipped.
 
 ASCII only.
 """
@@ -118,6 +124,15 @@ def main() -> int:
     prompt = str(payload.get("prompt") or "")
     session_id = str(payload.get("session_id") or "")
 
+    if os.environ.get("DREAMEROS_TURN_CHECK", "").strip().lower() == "off":
+        _log({"check_id": check_id, "at": now, "session_id": session_id, "status": "switched-off"})
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": (
+            f"DREAMEROS PER-MESSAGE CHECK {check_id} at {now}: SWITCHED OFF on this machine "
+            "(DREAMEROS_TURN_CHECK=off). Nothing was sent. This message was NOT checked against DreamerOS."
+        )}}))
+        return 0
+    send_prompt = os.environ.get("DREAMEROS_TURN_CHECK_SEND_PROMPT", "").strip().lower() != "off"
+
     token = _token()
     if not token:
         status = {"recall": "no-key", "continuity": "no-key"}
@@ -129,7 +144,7 @@ def main() -> int:
     else:
         # A system notice (task notification, reminder) is not the member's
         # words; searching memory on it returns noise. Still check continuity.
-        is_notice = prompt.lstrip().startswith("<")
+        is_notice = prompt.lstrip().startswith("<") or not send_prompt
         query = prompt.strip()[:500] or "current context"
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             f_recall = None if is_notice else pool.submit(_post, "/api/v1/actions/recall", {"query": query, "limit": 3}, token)

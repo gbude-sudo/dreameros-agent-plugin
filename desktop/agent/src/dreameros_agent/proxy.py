@@ -38,6 +38,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         if self.path == "/health":
+            if not self._is_local_caller():
+                self.send_error(403, "DreamerOS relay accepts local MCP clients only")
+                return
             body = json.dumps({
                 "status": "ok",
                 "agent_version": self.server.agent_version,  # type: ignore[attr-defined]
