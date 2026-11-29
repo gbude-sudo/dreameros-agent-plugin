@@ -15,7 +15,8 @@ from pathlib import Path
 
 import httpx
 
-from .release_manifest import ManifestVerificationError, verify_artifact, verify_manifest
+from . import __version__
+from .release_manifest import ManifestVerificationError, check_version_floor, verify_artifact, verify_manifest
 from .state import LocalState
 from .trusted_keys import PINNED_LINUX_PACKAGE_PUBLIC_KEY_B64
 
@@ -105,6 +106,7 @@ class UpdateManager:
     pinned_keys: dict[str, str]
     staging_dir: Path
     client: httpx.Client | None = None
+    installed_version: str = __version__
 
     def __post_init__(self):
         self.client = self.client or httpx.Client(timeout=httpx.Timeout(60.0, connect=10.0), follow_redirects=True)
@@ -120,6 +122,7 @@ class UpdateManager:
         raw = manifest_response.content
         signature = signature_response.text.strip()
         manifest = verify_manifest(raw, signature, self.pinned_keys)
+        check_version_floor(manifest, self.installed_version)
         if manifest.get("channel") == "stable" and not signature:
             raise ManifestVerificationError("unsigned stable release refused")
         artifact = select_artifact(manifest, system=system, machine=machine)

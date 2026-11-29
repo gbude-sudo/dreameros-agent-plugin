@@ -150,6 +150,24 @@ class DesktopAgentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             challenge_s256("invalid")
 
+    def test_version_floor_refuses_an_older_signed_release(self):
+        from dreameros_agent.release_manifest import check_version_floor
+
+        def manifest(version, minimum="0.1.0"):
+            return {"agent": {"version": version}, "minimum_agent_version": minimum}
+
+        check_version_floor(manifest("0.3.0"), "0.2.0")
+        check_version_floor(manifest("0.2.0"), "0.2.0")
+        check_version_floor(manifest("0.10.0"), "0.9.0")
+        with self.assertRaises(ManifestVerificationError):
+            check_version_floor(manifest("0.1.9"), "0.2.0")
+        with self.assertRaises(ManifestVerificationError):
+            check_version_floor(manifest("0.9.0"), "0.10.0")
+        with self.assertRaises(ManifestVerificationError):
+            check_version_floor(manifest("0.5.0", minimum="0.4.0"), "0.2.0")
+        with self.assertRaises(ManifestVerificationError):
+            check_version_floor(manifest("latest"), "0.2.0")
+
     def test_signed_manifest_rejects_tamper(self):
         private = Ed25519PrivateKey.generate()
         public = private.public_key().public_bytes(
