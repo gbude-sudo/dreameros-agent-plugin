@@ -65,7 +65,24 @@ class ProxyHandler(BaseHTTPRequestHandler):
             return
         self._proxy("DELETE")
 
+    def _is_local_caller(self) -> bool:
+        """True only for a local MCP client.
+
+        The relay adds the member's token to what it forwards, so it must not
+        serve a web page. A browser sends Origin on a cross-site request, and
+        a DNS-rebinding page arrives with its own host name. MCP clients send
+        neither.
+        """
+        if self.headers.get("Origin") is not None:
+            return False
+        host = (self.headers.get("Host") or "").strip().lower()
+        port = self.server.server_address[1]
+        return host in {f"127.0.0.1:{port}", f"localhost:{port}"}
+
     def _proxy(self, method: str) -> None:
+        if not self._is_local_caller():
+            self.send_error(403, "DreamerOS relay accepts local MCP clients only")
+            return
         token = self.server.token_provider()  # type: ignore[attr-defined]
         if not token:
             self.send_error(401, "DreamerOS sign-in required")

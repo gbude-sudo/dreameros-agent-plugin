@@ -2,5 +2,8 @@
 set -eu
 user=$(stat -f '%Su' /dev/console)
 uid=$(id -u "$user")
-launchctl asuser "$uid" sudo -u "$user" /usr/local/bin/dreameros-agent install >/tmp/dreameros-agent-install.log 2>&1 &
+# The log is opened by the user's own shell, inside the user's own folder.
+# This script runs as root; a fixed path in /tmp let any local user plant a
+# link there and have root overwrite the file it pointed to.
+launchctl asuser "$uid" sudo -u "$user" /bin/sh -c 'mkdir -p "$HOME/Library/Logs/DreamerOS" && exec /usr/local/bin/dreameros-agent install >"$HOME/Library/Logs/DreamerOS/agent-install.log" 2>&1' >/dev/null 2>&1 &
 exit 0

@@ -423,6 +423,40 @@ class DesktopAgentTests(unittest.TestCase):
             server.shutdown(); server.server_close(); thread.join(timeout=2)
         self.assertEqual(seen["headers"]["X-DreamerOS-Rules-Version"], "v2.7.0")
 
+    def _relay_status(self, headers):
+        calls = []
+
+        class FakeRemote:
+            def build_request(self, method, url, headers, content):
+                calls.append(url)
+                return httpx.Request(method, url, headers=headers, content=content)
+
+            def send(self, request, stream=False):
+                return httpx.Response(200, content=b'{"ok":true}', request=request)
+
+        server = ProxyServer(("127.0.0.1", 0), token_provider=lambda: "vault-token", installation_id="123e4567-e89b-12d3-a456-426614174000", agent_version="0.2.0", client=FakeRemote())
+        import threading
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            sent = {key: value.replace("PORT", str(server.server_port)) for key, value in headers.items()}
+            response = httpx.post(f"http://127.0.0.1:{server.server_port}/mcp", content=b"{}", headers=sent, timeout=2)
+        finally:
+            server.shutdown(); server.server_close(); thread.join(timeout=2)
+        return response.status_code, len(calls)
+
+    def test_proxy_refuses_a_request_from_a_web_page(self):
+        # A browser sends Origin on a cross-site POST. No MCP client does.
+        self.assertEqual(self._relay_status({"Origin": "https://evil.example"}), (403, 0))
+
+    def test_proxy_refuses_a_rebound_host_name(self):
+        # DNS rebinding: the page's own name resolves to 127.0.0.1.
+        self.assertEqual(self._relay_status({"Host": "evil.example:PORT"}), (403, 0))
+
+    def test_proxy_accepts_loopback_host_names(self):
+        self.assertEqual(self._relay_status({"Host": "localhost:PORT"}), (200, 1))
+        self.assertEqual(self._relay_status({}), (200, 1))
+
     def test_proxy_names_local_rules_when_the_gateway_is_unreachable(self):
         verified = []
 
