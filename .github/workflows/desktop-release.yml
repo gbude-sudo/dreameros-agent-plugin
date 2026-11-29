@@ -123,6 +123,38 @@ jobs:
           cp dist/dreameros-agent dist/pkgroot/usr/local/bin/dreameros-agent
           chmod +x release/macos/scripts/postinstall
           pkgbuild --root dist/pkgroot --scripts release/macos/scripts --identifier app.dreameros.desktop-agent --version 0.2.0 dist/package/DreamerOSAgent.pkg
+      - name: Smoke test candidate macOS install and removal
+        if: runner.os == 'macOS'
+        run: |
+          set -eu
+          expected=$(python -c "from dreameros_agent import __version__; print(__version__)")
+          console_user=$(stat -f '%Su' /dev/console)
+          console_home=$(dscl . -read "/Users/$console_user" NFSHomeDirectory | awk '{print $2}')
+          log="$console_home/Library/Logs/DreamerOS/agent-install.log"
+          echo "console user: $console_user, home: $console_home"
+          test ! -e /usr/local/bin/dreameros-agent
+          sudo installer -pkg dist/package/DreamerOSAgent.pkg -target /
+          test -x /usr/local/bin/dreameros-agent
+          /usr/local/bin/dreameros-agent --help >/dev/null
+          reported=$(/usr/local/bin/dreameros-agent status | python -c "import json,sys; print(json.load(sys.stdin)['agent_version'])")
+          test "$reported" = "$expected"
+          # The postinstall script starts the per-user install in the background.
+          # Its log must appear in the console user's own folder, not in /tmp.
+          found=no
+          for attempt in $(seq 1 30); do
+            if [ -e "$log" ]; then found=yes; break; fi
+            sleep 1
+          done
+          echo "postinstall log present: $found"
+          if [ "$found" = yes ]; then echo "log size: $(wc -c < "$log") bytes"; fi
+          test ! -e /tmp/dreameros-agent-install.log
+          test "$found" = yes
+          # Remove what the candidate installed.
+          launchctl bootout "gui/$(id -u "$console_user")/app.dreameros.agent" 2>/dev/null || true
+          rm -f "$console_home/Library/LaunchAgents/app.dreameros.agent.plist"
+          sudo rm -f /usr/local/bin/dreameros-agent
+          sudo pkgutil --forget app.dreameros.desktop-agent
+          test ! -e /usr/local/bin/dreameros-agent
       - if: runner.os == 'Linux'
         run: |
           mkdir -p dist/debroot/DEBIAN dist/debroot/usr/local/bin dist/debroot/usr/share/applications dist/package
