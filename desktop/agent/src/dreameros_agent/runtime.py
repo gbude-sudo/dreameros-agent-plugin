@@ -84,6 +84,8 @@ class AgentService:
             agent_version=__version__,
             on_mcp_success=lambda: self._verify_after_mcp(installation),
             attestation_lock=self.attestation_lock,
+            rules_version=local.get("boot_pack_version", "unknown"),
+            rules_sha256=local.get("boot_pack_sha256", ""),
         )
         delay = 5.0
         try:
