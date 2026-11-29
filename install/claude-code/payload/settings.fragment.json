@@ -211,6 +211,15 @@
             "timeout": 15
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "__DREAMEROS_PYTHON_COMMAND__ \"__DREAMEROS_CLAUDE_HOME__/hooks/gate_reply_sources.py\"",
+            "timeout": 15
+          }
+        ]
       }
     ]
   }
