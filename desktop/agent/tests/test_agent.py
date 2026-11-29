@@ -471,6 +471,120 @@ class DesktopAgentTests(unittest.TestCase):
         # DNS rebinding: the page's own name resolves to 127.0.0.1.
         self.assertEqual(self._relay_status({"Host": "evil.example:PORT"}), (403, 0))
 
+    def _secret_relay_status(self, path, secret="a1b2c3d4" * 6):
+        calls = []
+
+        class FakeRemote:
+            def build_request(self, method, url, headers, content):
+                calls.append(url)
+                return httpx.Request(method, url, headers=headers, content=content)
+
+            def send(self, request, stream=False):
+                return httpx.Response(200, content=b'{"ok":true}', request=request)
+
+        server = ProxyServer(("127.0.0.1", 0), token_provider=lambda: "vault-token", installation_id="123e4567-e89b-12d3-a456-426614174000", agent_version="0.2.0", client=FakeRemote(), path_secret=secret)
+        import threading
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            response = httpx.post(f"http://127.0.0.1:{server.server_port}{path}", content=b"{}", timeout=2)
+        finally:
+            server.shutdown(); server.server_close(); thread.join(timeout=2)
+        return response.status_code, calls
+
+    def test_relay_with_a_path_secret_serves_only_the_secret_path(self):
+        secret = "a1b2c3d4" * 6
+        status, calls = self._secret_relay_status(f"/mcp/{secret}")
+        self.assertEqual(status, 200)
+        # The secret is local. It must not travel to the gateway.
+        self.assertEqual(calls, ["https://mcp.dreameros.app/mcp"])
+        self.assertEqual(self._secret_relay_status("/mcp")[0], 403)
+        self.assertEqual(self._secret_relay_status("/mcp/" + "0" * 48)[0], 403)
+        self.assertEqual(self._secret_relay_status(f"/mcp/{secret}/extra")[0], 403)
+        self.assertEqual(self._secret_relay_status(f"/mcp/{secret}?x=1")[0], 200)
+        self.assertEqual(self._secret_relay_status("/other")[0], 404)
+
+    def test_relay_without_a_path_secret_keeps_the_plain_path(self):
+        self.assertEqual(self._secret_relay_status("/mcp", secret=None)[0], 200)
+        self.assertEqual(self._secret_relay_status("/mcp/anything", secret=None)[0], 404)
+
+    def test_adapters_write_the_secret_address_and_migrate_the_plain_one(self):
+        from dreameros_agent.adapters import default_adapters, local_mcp_url
+        secret = "a1b2c3d4" * 6
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / ".cursor").mkdir(); (home / ".codex").mkdir()
+            cursor = home / ".cursor" / "mcp.json"
+            codex = home / ".codex" / "config.toml"
+            cursor.write_text(json.dumps({"theme": "dark", "mcpServers": {"dreameros": {"url": LOCAL_MCP_URL}}}), encoding="utf-8")
+            codex.write_text('model = "local"\n[mcp_servers.dreameros]\nurl = "http://127.0.0.1:18765/mcp"\n', encoding="utf-8")
+            adapters = {a.vendor: a for a in default_adapters(home, home / "appdata", system="linux", relay_secret=secret)}
+            self.assertTrue(adapters["cursor"].repair(home / "backups").changed)
+            self.assertTrue(adapters["codex"].repair(home / "backups").changed)
+            data = json.loads(cursor.read_text())
+            self.assertEqual(data["theme"], "dark")
+            self.assertEqual(data["mcpServers"]["dreameros"], {"url": local_mcp_url(secret)})
+            text = codex.read_text()
+            self.assertIn('model = "local"', text)
+            self.assertEqual(text.count("[mcp_servers.dreameros]"), 1)
+            self.assertIn(f'url = "{local_mcp_url(secret)}"', text)
+            self.assertFalse(adapters["cursor"].repair(home / "backups").changed)
+            self.assertFalse(adapters["codex"].repair(home / "backups").changed)
+            # A new secret replaces the old secret address, and nothing else.
+            rotated = {a.vendor: a for a in default_adapters(home, home / "appdata", system="linux", relay_secret="f" * 48)}
+            self.assertTrue(rotated["cursor"].repair(home / "backups").changed)
+            self.assertTrue(rotated["codex"].repair(home / "backups").changed)
+            self.assertNotIn(secret, cursor.read_text() + codex.read_text())
+            # An entry that is not ours is still refused.
+            cursor.write_text('{"mcpServers":{"dreameros":{"url":"https://other.invalid"}}}', encoding="utf-8")
+            with self.assertRaises(ManagedFileError):
+                rotated["cursor"].repair(home / "backups")
+
+    def test_codex_migration_keeps_user_keys_in_an_unmarked_block(self):
+        from dreameros_agent.adapters import default_adapters, local_mcp_url
+        secret = "a1b2c3d4" * 6
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            (home / ".codex").mkdir()
+            codex = home / ".codex" / "config.toml"
+            codex.write_text('model = "local"\n[mcp_servers.dreameros]\nurl = "http://127.0.0.1:18765/mcp"\nstartup_timeout_sec = 30\nenv = {A="1"}\n[other]\nkeep = true\n', encoding="utf-8")
+            adapter = {a.vendor: a for a in default_adapters(home, home / "appdata", system="linux", relay_secret=secret)}["codex"]
+            self.assertTrue(adapter.repair(home / "backups").changed)
+            text = codex.read_text()
+            self.assertIn(f'url = "{local_mcp_url(secret)}"', text)
+            for kept in ('model = "local"', "startup_timeout_sec = 30", 'env = {A="1"}', "[other]", "keep = true"):
+                self.assertIn(kept, text)
+            self.assertNotIn("# BEGIN", text)
+            self.assertFalse(adapter.repair(home / "backups").changed)
+            # A trailing slash is not the relay's address. It is rewritten, not reported as fine.
+            codex.write_text(f'[mcp_servers.dreameros]\nurl = "{local_mcp_url(secret)}/"\n', encoding="utf-8")
+            self.assertTrue(adapter.repair(home / "backups").changed)
+            self.assertIn(f'url = "{local_mcp_url(secret)}"\n', codex.read_text())
+
+    def test_only_this_agents_own_addresses_are_replaced(self):
+        from dreameros_agent.adapters import _is_own_local_url
+        self.assertTrue(_is_own_local_url(LOCAL_MCP_URL))
+        self.assertTrue(_is_own_local_url(LOCAL_MCP_URL + "/" + "a1b2c3d4" * 6))
+        for other in (LOCAL_MCP_URL + "/userthing", LOCAL_MCP_URL + "/a/b", LOCAL_MCP_URL + "evil", LOCAL_MCP_URL + "/" + "A1B2C3D4" * 6, LOCAL_MCP_URL + "?x=1", "http://127.0.0.1:9999/mcp", None, 5):
+            self.assertFalse(_is_own_local_url(other), other)
+
+    def test_relay_secret_is_made_once_and_kept_in_the_vault(self):
+        from dreameros_agent.runtime import relay_path_secret
+
+        class MemoryVault:
+            def __init__(self): self.values = {}
+            def read(self, name): return self.values.get(name)
+            def store(self, name, secret): self.values[name] = secret
+
+        class BrokenVault:
+            def read(self, name): raise RuntimeError("vault locked")
+
+        vault = MemoryVault()
+        first = relay_path_secret(vault)
+        self.assertRegex(first, r"^[0-9a-f]{48}$")
+        self.assertEqual(relay_path_secret(vault), first)
+        self.assertIsNone(relay_path_secret(BrokenVault()))
+
     def test_proxy_health_refuses_a_web_page(self):
         server = ProxyServer(("127.0.0.1", 0), token_provider=lambda: "vault-token", installation_id="123e4567-e89b-12d3-a456-426614174000", agent_version="0.2.0")
         import threading
