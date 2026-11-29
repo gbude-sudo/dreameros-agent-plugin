@@ -31,7 +31,8 @@
         "version": { "type": "string" },
         "artifacts": {
           "type": "object",
-          "minProperties": 3,
+          "minProperties": 1,
+          "required": ["windows-x86_64"],
           "additionalProperties": {
             "type": "object",
             "additionalProperties": false,

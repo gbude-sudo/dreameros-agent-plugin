@@ -37,14 +37,22 @@ def main() -> int:
     parser.add_argument("--key-id", required=True)
     parser.add_argument("--private-key-env", default="DESKTOP_ED25519_PRIVATE_KEY_B64")
     parser.add_argument("--windows-subject", required=True)
-    parser.add_argument("--linux-key-id", required=True)
+    parser.add_argument("--linux-key-id", default="")
+    parser.add_argument("--platforms", choices=("all", "windows"), default="all")
     args = parser.parse_args()
 
-    names = {
-        "windows-x86_64": "DreamerOSAgentSetup.exe",
-        "macos-arm64": "DreamerOSAgent.pkg",
-        "linux-x86_64": f"dreameros-desktop-agent_{args.version}_amd64.deb",
-    }
+    names = {"windows-x86_64": "DreamerOSAgentSetup.exe"}
+    if args.platforms == "all":
+        if not args.linux_key_id:
+            raise ValueError("--linux-key-id is required when Linux is in the release")
+        names["macos-arm64"] = "DreamerOSAgent.pkg"
+        names["linux-x86_64"] = f"dreameros-desktop-agent_{args.version}_amd64.deb"
+    else:
+        # A Windows-only release must not carry another platform's installer:
+        # the manifest would not list it, so nothing would verify it.
+        for stray in ("DreamerOSAgent.pkg", f"dreameros-desktop-agent_{args.version}_amd64.deb"):
+            if (args.asset_dir / stray).exists():
+                raise ValueError(f"{stray} is present but the release is Windows only")
     bootpack_name = "dreameros-bootpack.zip"
     for name in [*names.values(), bootpack_name]:
         if not (args.asset_dir / name).is_file():
