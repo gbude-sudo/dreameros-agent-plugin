@@ -147,21 +147,32 @@ class BuildManifestTests(unittest.TestCase):
         start = text.index("          missing=0\n")
         end = text.index('          exit "$missing"\n', start) + len('          exit "$missing"\n')
         script = "\n".join(line[10:] for line in text[start:end].splitlines())
-        base = ["DESKTOP_ED25519_PRIVATE_KEY_B64", "DESKTOP_ED25519_KEY_ID", "DESKTOP_ED25519_PUBLIC_KEY_B64",
-                "WINDOWS_CODESIGN_CERT_PFX_B64", "WINDOWS_CODESIGN_CERT_PASSWORD", "WINDOWS_CODESIGN_SUBJECT"]
+        app = ["DESKTOP_ED25519_PRIVATE_KEY_B64", "DESKTOP_ED25519_KEY_ID", "DESKTOP_ED25519_PUBLIC_KEY_B64",
+               "WINDOWS_CODESIGN_SUBJECT"]
+        pfx = app + ["WINDOWS_CODESIGN_CERT_PFX_B64", "WINDOWS_CODESIGN_CERT_PASSWORD"]
+        cloud = app + ["AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_SUBSCRIPTION_ID",
+                       "WINDOWS_ARTIFACT_SIGNING_ENDPOINT", "WINDOWS_ARTIFACT_SIGNING_ACCOUNT",
+                       "WINDOWS_ARTIFACT_SIGNING_PROFILE"]
 
-        def run(platforms, names):
-            env = {"PATH": os.environ["PATH"], "PLATFORMS": platforms, **{n: "x" for n in names}}
+        def run(platforms, signer, names):
+            env = {"PATH": os.environ["PATH"], "PLATFORMS": platforms, "WINDOWS_SIGNER": signer,
+                   **{n: "x" for n in names}}
             return subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
 
-        self.assertEqual(run("windows", base).returncode, 0)
-        self.assertNotEqual(run("windows", base[:-1]).returncode, 0)
-        short = run("all", base)
+        self.assertEqual(run("windows", "pfx", pfx).returncode, 0)
+        self.assertNotEqual(run("windows", "pfx", pfx[:-1]).returncode, 0)
+        self.assertEqual(run("windows", "artifact-signing", cloud).returncode, 0)
+        self.assertNotEqual(run("windows", "artifact-signing", cloud[:-1]).returncode, 0)
+        # One signer's values do not satisfy the other signer.
+        self.assertNotEqual(run("windows", "artifact-signing", pfx).returncode, 0)
+        self.assertNotEqual(run("windows", "pfx", cloud).returncode, 0)
+        short = run("all", "pfx", pfx)
         self.assertNotEqual(short.returncode, 0)
         self.assertEqual(short.stdout.count("Missing required secret name"), 12)
-        self.assertNotEqual(run("", base).returncode, 0)
-        self.assertNotEqual(run("linux", base).returncode, 0)
-
+        self.assertNotEqual(run("", "pfx", pfx).returncode, 0)
+        self.assertNotEqual(run("linux", "pfx", pfx).returncode, 0)
+        self.assertNotEqual(run("windows", "", pfx).returncode, 0)
+        self.assertNotEqual(run("windows", "other", pfx).returncode, 0)
 
 if __name__ == "__main__":
     unittest.main()

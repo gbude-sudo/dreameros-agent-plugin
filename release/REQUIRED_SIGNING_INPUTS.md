@@ -23,13 +23,33 @@ Values must stay in GitHub environment secrets and must never be committed.
 - `LINUX_PACKAGE_SIGNING_PUBLIC_KEY_B64` - public key embedded in the Linux agent.
 - `LINUX_PACKAGE_SIGNING_KEY_ID` - public signing key identifier.
 
+## Windows signer
+
+Public certificate authorities stopped giving code-signing certificates as a
+file on 2023-06-01. The private key must now stay on certified hardware or in
+a cloud signing service. The stable run therefore has an input
+`windows_signer`:
+
+- `artifact-signing` (default): Microsoft Artifact Signing. The runner signs
+  in to Azure with a short-lived GitHub identity token, so no certificate file
+  and no Azure password is stored. It needs these values:
+  `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`,
+  `WINDOWS_ARTIFACT_SIGNING_ENDPOINT`, `WINDOWS_ARTIFACT_SIGNING_ACCOUNT`,
+  `WINDOWS_ARTIFACT_SIGNING_PROFILE`, and `WINDOWS_CODESIGN_SUBJECT`.
+- `pfx`: a certificate file bought before that date. It needs
+  `WINDOWS_CODESIGN_CERT_PFX_B64`, `WINDOWS_CODESIGN_CERT_PASSWORD`, and
+  `WINDOWS_CODESIGN_SUBJECT`.
+
+With either signer the job then checks that the agent binary and the installer
+both carry a valid signature whose publisher contains
+`WINDOWS_CODESIGN_SUBJECT`.
+
 ## Windows-only release
 
 The owner chose a Windows-first release on 2026-11-29. Start the stable run
-with `platforms` set to `windows`. That run needs these 6 values only:
-
-- `DESKTOP_ED25519_PRIVATE_KEY_B64`, `DESKTOP_ED25519_KEY_ID`, `DESKTOP_ED25519_PUBLIC_KEY_B64`
-- `WINDOWS_CODESIGN_CERT_PFX_B64`, `WINDOWS_CODESIGN_CERT_PASSWORD`, `WINDOWS_CODESIGN_SUBJECT`
+with `platforms` set to `windows`. That run needs the 3 `DESKTOP_ED25519_*`
+values and the values of the chosen Windows signer (see the section above).
+With the `pfx` signer that is 6 values; with `artifact-signing` it is 10.
 
 The macOS and Linux jobs do not run. The signed manifest lists the Windows
 installer only, so an agent on macOS or Linux refuses that release. With

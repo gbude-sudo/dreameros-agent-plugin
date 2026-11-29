@@ -27,6 +27,12 @@ on:
         default: all
         type: choice
         options: [all, windows]
+      windows_signer:
+        description: "Stable only. artifact-signing = Microsoft Artifact Signing (cloud key). pfx = a certificate file."
+        required: true
+        default: artifact-signing
+        type: choice
+        options: [artifact-signing, pfx]
 
 jobs:
   validate-stable:
@@ -188,6 +194,12 @@ jobs:
       WINDOWS_CODESIGN_CERT_PFX_B64: ${{ secrets.WINDOWS_CODESIGN_CERT_PFX_B64 }}
       WINDOWS_CODESIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_CODESIGN_CERT_PASSWORD }}
       WINDOWS_CODESIGN_SUBJECT: ${{ secrets.WINDOWS_CODESIGN_SUBJECT }}
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      WINDOWS_ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.WINDOWS_ARTIFACT_SIGNING_ENDPOINT }}
+      WINDOWS_ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.WINDOWS_ARTIFACT_SIGNING_ACCOUNT }}
+      WINDOWS_ARTIFACT_SIGNING_PROFILE: ${{ secrets.WINDOWS_ARTIFACT_SIGNING_PROFILE }}
       APPLE_INSTALLER_CERT_P12_B64: ${{ secrets.APPLE_INSTALLER_CERT_P12_B64 }}
       APPLE_INSTALLER_CERT_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERT_PASSWORD }}
       APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -204,9 +216,17 @@ jobs:
       - name: Require the full signing inventory for the chosen platforms
         env:
           PLATFORMS: ${{ inputs.platforms }}
+          WINDOWS_SIGNER: ${{ inputs.windows_signer }}
         run: |
           missing=0
-          names="DESKTOP_ED25519_PRIVATE_KEY_B64 DESKTOP_ED25519_KEY_ID DESKTOP_ED25519_PUBLIC_KEY_B64 WINDOWS_CODESIGN_CERT_PFX_B64 WINDOWS_CODESIGN_CERT_PASSWORD WINDOWS_CODESIGN_SUBJECT"
+          names="DESKTOP_ED25519_PRIVATE_KEY_B64 DESKTOP_ED25519_KEY_ID DESKTOP_ED25519_PUBLIC_KEY_B64 WINDOWS_CODESIGN_SUBJECT"
+          # New public certificates no longer come as a file (industry rule,
+          # June 2023), so the cloud signer is the normal choice.
+          case "$WINDOWS_SIGNER" in
+            pfx) names="$names WINDOWS_CODESIGN_CERT_PFX_B64 WINDOWS_CODESIGN_CERT_PASSWORD" ;;
+            artifact-signing) names="$names AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID WINDOWS_ARTIFACT_SIGNING_ENDPOINT WINDOWS_ARTIFACT_SIGNING_ACCOUNT WINDOWS_ARTIFACT_SIGNING_PROFILE" ;;
+            *) echo "Unknown windows_signer value: $WINDOWS_SIGNER"; exit 1 ;;
+          esac
           case "$PLATFORMS" in
             windows) ;;
             all) names="$names APPLE_INSTALLER_CERT_P12_B64 APPLE_INSTALLER_CERT_PASSWORD APPLE_SIGNING_IDENTITY APPLE_APPLICATION_CERT_P12_B64 APPLE_APPLICATION_CERT_PASSWORD APPLE_APPLICATION_SIGNING_IDENTITY APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID APPLE_NOTARY_PRIVATE_KEY_B64 LINUX_PACKAGE_SIGNING_PRIVATE_KEY_B64 LINUX_PACKAGE_SIGNING_PUBLIC_KEY_B64 LINUX_PACKAGE_SIGNING_KEY_ID" ;;
@@ -256,6 +276,9 @@ jobs:
     needs: stable-signing-gate
     runs-on: windows-latest
     environment: desktop-stable-release
+    permissions:
+      contents: read
+      id-token: write
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       KEY_ID: ${{ secrets.DESKTOP_ED25519_KEY_ID }}
@@ -276,7 +299,65 @@ jobs:
       - run: python -m unittest discover -s desktop/agent/tests -v
       - run: python release/test_build_manifest.py
       - run: pyinstaller --clean --onefile --name dreameros-agent --paths desktop/agent/src desktop/agent/build_entry.py
-      - shell: powershell
+      - name: Sign in to Azure for cloud signing
+        if: inputs.windows_signer == 'artifact-signing'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign the agent binary (cloud signing)
+        if: inputs.windows_signer == 'artifact-signing'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ secrets.WINDOWS_ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.WINDOWS_ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.WINDOWS_ARTIFACT_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\dist\dreameros-agent.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Build the installer (cloud signing)
+        if: inputs.windows_signer == 'artifact-signing'
+        shell: powershell
+        run: |
+          choco install innosetup --no-progress -y
+          & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' release\windows\installer.iss "/DAppVersion=$env:RELEASE_VERSION" "/DSourceExe=$pwd\dist\dreameros-agent.exe" "/DOutputDir=$pwd\dist\package"
+          if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
+      - name: Sign the installer (cloud signing)
+        if: inputs.windows_signer == 'artifact-signing'
+        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
+        with:
+          endpoint: ${{ secrets.WINDOWS_ARTIFACT_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ secrets.WINDOWS_ARTIFACT_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ secrets.WINDOWS_ARTIFACT_SIGNING_PROFILE }}
+          files: ${{ github.workspace }}\dist\package\DreamerOSAgentSetup.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+          exclude-workload-identity-credential: true
+          exclude-managed-identity-credential: true
+          exclude-shared-token-cache-credential: true
+          exclude-visual-studio-credential: true
+          exclude-visual-studio-code-credential: true
+          exclude-azure-cli-credential: false
+          exclude-azure-powershell-credential: true
+          exclude-azure-developer-cli-credential: true
+          exclude-interactive-browser-credential: true
+      - name: Sign with a certificate file
+        if: inputs.windows_signer == 'pfx'
+        shell: powershell
         run: |
           [IO.File]::WriteAllBytes("desktop-signing.pfx", [Convert]::FromBase64String($env:CERT_B64))
           $securePassword = ConvertTo-SecureString $env:CERT_PASSWORD -AsPlainText -Force
@@ -297,6 +378,15 @@ jobs:
             Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" -Force -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath "desktop-signing.pfx" -Force -ErrorAction SilentlyContinue
           }
+      - name: Prove both files carry a valid signature from the expected publisher
+        shell: powershell
+        run: |
+          foreach ($file in @("dist\dreameros-agent.exe", "dist\package\DreamerOSAgentSetup.exe")) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $file
+            if ($sig.Status -ne 'Valid') { throw "$file signature status is $($sig.Status)" }
+            if ($sig.SignerCertificate.Subject -notlike "*$env:WINDOWS_SUBJECT*") { throw "$file is signed by an unexpected publisher" }
+          }
+          "WINDOWS_SIGNATURES_OK"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: stable-windows
