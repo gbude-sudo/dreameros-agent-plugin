@@ -45,7 +45,7 @@ jobs:
         include:
           - os: windows-latest
             artifact: windows-x86_64
-          - os: macos-14
+          - os: macos-15
             artifact: macos-arm64
           - os: ubuntu-latest
             artifact: linux-x86_64
@@ -259,7 +259,7 @@ jobs:
   stable-macos:
     if: github.event_name == 'workflow_dispatch' && inputs.channel == 'stable'
     needs: stable-signing-gate
-    runs-on: macos-14
+    runs-on: macos-15
     environment: desktop-stable-release
     env:
       RELEASE_VERSION: ${{ inputs.version }}
