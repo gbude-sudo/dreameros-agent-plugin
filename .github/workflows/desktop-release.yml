@@ -21,6 +21,12 @@ on:
         description: Semantic desktop agent version
         required: true
         default: "0.2.0"
+      platforms:
+        description: "Stable only. all = Windows, macOS and Linux. windows = Windows only."
+        required: true
+        default: all
+        type: choice
+        options: [all, windows]
 
 jobs:
   validate-stable:
@@ -195,10 +201,18 @@ jobs:
       LINUX_PACKAGE_SIGNING_PUBLIC_KEY_B64: ${{ secrets.LINUX_PACKAGE_SIGNING_PUBLIC_KEY_B64 }}
       LINUX_PACKAGE_SIGNING_KEY_ID: ${{ secrets.LINUX_PACKAGE_SIGNING_KEY_ID }}
     steps:
-      - name: Require the full signing inventory
+      - name: Require the full signing inventory for the chosen platforms
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
         run: |
           missing=0
-          for name in DESKTOP_ED25519_PRIVATE_KEY_B64 DESKTOP_ED25519_KEY_ID DESKTOP_ED25519_PUBLIC_KEY_B64 WINDOWS_CODESIGN_CERT_PFX_B64 WINDOWS_CODESIGN_CERT_PASSWORD WINDOWS_CODESIGN_SUBJECT APPLE_INSTALLER_CERT_P12_B64 APPLE_INSTALLER_CERT_PASSWORD APPLE_SIGNING_IDENTITY APPLE_APPLICATION_CERT_P12_B64 APPLE_APPLICATION_CERT_PASSWORD APPLE_APPLICATION_SIGNING_IDENTITY APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID APPLE_NOTARY_PRIVATE_KEY_B64 LINUX_PACKAGE_SIGNING_PRIVATE_KEY_B64 LINUX_PACKAGE_SIGNING_PUBLIC_KEY_B64 LINUX_PACKAGE_SIGNING_KEY_ID; do
+          names="DESKTOP_ED25519_PRIVATE_KEY_B64 DESKTOP_ED25519_KEY_ID DESKTOP_ED25519_PUBLIC_KEY_B64 WINDOWS_CODESIGN_CERT_PFX_B64 WINDOWS_CODESIGN_CERT_PASSWORD WINDOWS_CODESIGN_SUBJECT"
+          case "$PLATFORMS" in
+            windows) ;;
+            all) names="$names APPLE_INSTALLER_CERT_P12_B64 APPLE_INSTALLER_CERT_PASSWORD APPLE_SIGNING_IDENTITY APPLE_APPLICATION_CERT_P12_B64 APPLE_APPLICATION_CERT_PASSWORD APPLE_APPLICATION_SIGNING_IDENTITY APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID APPLE_NOTARY_PRIVATE_KEY_B64 LINUX_PACKAGE_SIGNING_PRIVATE_KEY_B64 LINUX_PACKAGE_SIGNING_PUBLIC_KEY_B64 LINUX_PACKAGE_SIGNING_KEY_ID" ;;
+            *) echo "Unknown platforms value: $PLATFORMS"; exit 1 ;;
+          esac
+          for name in $names; do
             if [ -z "${!name}" ]; then echo "Missing required secret name: $name"; missing=1; fi
           done
           exit "$missing"
@@ -223,6 +237,7 @@ jobs:
           print("RELEASE_KEYPAIR_OK")
           PY
       - name: Prove the Linux public key matches the signing key
+        if: inputs.platforms == 'all'
         run: |
           private_ring=$(mktemp -d)
           public_ring=$(mktemp -d)
@@ -289,7 +304,7 @@ jobs:
           if-no-files-found: error
 
   stable-macos:
-    if: github.event_name == 'workflow_dispatch' && inputs.channel == 'stable'
+    if: github.event_name == 'workflow_dispatch' && inputs.channel == 'stable' && inputs.platforms == 'all'
     needs: stable-signing-gate
     runs-on: macos-15
     environment: desktop-stable-release
@@ -350,7 +365,7 @@ jobs:
           if-no-files-found: error
 
   stable-linux:
-    if: github.event_name == 'workflow_dispatch' && inputs.channel == 'stable'
+    if: github.event_name == 'workflow_dispatch' && inputs.channel == 'stable' && inputs.platforms == 'all'
     needs: stable-signing-gate
     runs-on: ubuntu-latest
     environment: desktop-stable-release
@@ -391,7 +406,13 @@ jobs:
           if-no-files-found: error
 
   publish-stable:
-    if: github.event_name == 'workflow_dispatch' && inputs.channel == 'stable'
+    # A Windows-only release skips the macOS and Linux jobs on purpose. Any
+    # other skipped or failed platform job stops the publish.
+    if: >-
+      always() && github.event_name == 'workflow_dispatch' && inputs.channel == 'stable'
+      && needs.stable-windows.result == 'success'
+      && ((inputs.platforms == 'windows' && needs.stable-macos.result == 'skipped' && needs.stable-linux.result == 'skipped')
+      || (inputs.platforms == 'all' && needs.stable-macos.result == 'success' && needs.stable-linux.result == 'success'))
     needs: [stable-windows, stable-macos, stable-linux]
     runs-on: ubuntu-latest
     environment: desktop-stable-release
@@ -400,6 +421,7 @@ jobs:
     env:
       RELEASE_VERSION: ${{ inputs.version }}
       GH_TOKEN: ${{ github.token }}
+      PLATFORMS: ${{ inputs.platforms }}
       MANIFEST_PRIVATE_KEY_B64: ${{ secrets.DESKTOP_ED25519_PRIVATE_KEY_B64 }}
       MANIFEST_KEY_ID: ${{ secrets.DESKTOP_ED25519_KEY_ID }}
       WINDOWS_SUBJECT: ${{ secrets.WINDOWS_CODESIGN_SUBJECT }}
@@ -427,10 +449,16 @@ jobs:
             --key-id "$MANIFEST_KEY_ID" \
             --private-key-env MANIFEST_PRIVATE_KEY_B64 \
             --windows-subject "$WINDOWS_SUBJECT" \
-            --linux-key-id "$LINUX_KEY_ID"
+            --linux-key-id "$LINUX_KEY_ID" \
+            --platforms "$PLATFORMS"
           PYTHONPATH=desktop/agent/src python -c 'import json,pathlib; from dreameros_agent.release_manifest import verify_manifest; p=pathlib.Path("dist/release"); pub=json.loads((p/"release-public-key.json").read_text()); verify_manifest((p/"release-manifest.json").read_bytes(),(p/"release-manifest.sig").read_text(),{pub["key_id"]:pub["public_key_b64"]})'
       - run: |
+          if [ "$PLATFORMS" = "windows" ]; then
+            notes="Signed installer for Windows. macOS and Linux installers are not in this release. The release manifest is Ed25519 signed."
+          else
+            notes="Signed installers for Windows, macOS, and Linux. The release manifest is Ed25519 signed."
+          fi
           gh release create "desktop-v$RELEASE_VERSION" dist/release/* \
             --target "$GITHUB_SHA" \
             --title "DreamerOS Desktop Agent $RELEASE_VERSION" \
-            --notes "Signed installers for Windows, macOS, and Linux. The release manifest is Ed25519 signed."
+            --notes "$notes"

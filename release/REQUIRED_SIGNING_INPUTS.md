@@ -23,6 +23,19 @@ Values must stay in GitHub environment secrets and must never be committed.
 - `LINUX_PACKAGE_SIGNING_PUBLIC_KEY_B64` - public key embedded in the Linux agent.
 - `LINUX_PACKAGE_SIGNING_KEY_ID` - public signing key identifier.
 
+## Windows-only release
+
+The owner chose a Windows-first release on 2026-11-29. Start the stable run
+with `platforms` set to `windows`. That run needs these 6 values only:
+
+- `DESKTOP_ED25519_PRIVATE_KEY_B64`, `DESKTOP_ED25519_KEY_ID`, `DESKTOP_ED25519_PUBLIC_KEY_B64`
+- `WINDOWS_CODESIGN_CERT_PFX_B64`, `WINDOWS_CODESIGN_CERT_PASSWORD`, `WINDOWS_CODESIGN_SUBJECT`
+
+The macOS and Linux jobs do not run. The signed manifest lists the Windows
+installer only, so an agent on macOS or Linux refuses that release. With
+`platforms` set to `all`, the run still needs all 18 values and all three
+platform jobs.
+
 The corresponding Ed25519 public key and platform signer identities are public
 release metadata, not secrets. Pin them in the distributed agent before stable
 updates are enabled.
