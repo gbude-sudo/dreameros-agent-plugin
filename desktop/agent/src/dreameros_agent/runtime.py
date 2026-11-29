@@ -5,6 +5,7 @@ import hashlib
 import os
 import platform
 import sys
+import secrets
 import threading
 import time
 from datetime import datetime, timezone
@@ -53,11 +54,32 @@ def adapter_observations(adapters, *, proxy_connected: bool = False) -> list[dic
     return observations
 
 
+RELAY_SECRET_NAME = "relay_path_secret"
+
+
+def relay_path_secret(vault) -> str | None:
+    """Read this install's relay secret from the vault, making it on first use.
+
+    Returns None when the vault cannot be read or written. The relay then keeps
+    its plain address, as before, so a locked vault never stops the agent.
+    """
+    try:
+        current = (vault.read(RELAY_SECRET_NAME) or "").strip()
+        if len(current) == 48 and all(c in "0123456789abcdef" for c in current):
+            return current
+        made = secrets.token_hex(24)
+        vault.store(RELAY_SECRET_NAME, made)
+        return made if (vault.read(RELAY_SECRET_NAME) or "").strip() == made else None
+    except Exception:  # noqa: BLE001 - any vault failure means: no secret
+        return None
+
+
 class AgentService:
     def __init__(self, state: LocalState, vault: TokenVault, *, home: Path, appdata: Path | None, backup_dir: Path):
         self.state, self.vault = state, vault
         self.home = home
-        self.adapters = default_adapters(home, appdata)
+        self.relay_secret = relay_path_secret(vault)
+        self.adapters = default_adapters(home, appdata, relay_secret=self.relay_secret)
         self.backup_dir = backup_dir
         self.proxy = None
         self.attestation_lock = threading.Lock()
@@ -86,6 +108,7 @@ class AgentService:
             attestation_lock=self.attestation_lock,
             rules_version=local.get("boot_pack_version", "unknown"),
             rules_sha256=local.get("boot_pack_sha256", ""),
+            path_secret=self.relay_secret,
         )
         delay = 5.0
         try:

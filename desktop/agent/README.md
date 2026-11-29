@@ -37,8 +37,27 @@ not start setup for other users. The signed-in user chooses that entry or runs
 The proxy binds only `127.0.0.1:18765`, exposes `/health`, forwards `/mcp` to
 `https://mcp.dreameros.app/mcp`, and injects the vault bearer plus the
 `X-DreamerOS-Installation` UUID. It does not log request bodies or headers.
-Any process in the signed-in operating-system session can call the loopback
-port. The vault protects the bearer bytes; it does not isolate local callers.
+The relay answers only requests whose `Host` is `127.0.0.1` or `localhost` on
+its own port and that carry no `Origin` header, so a web page cannot call it.
+
+Each install makes one relay secret and keeps it in the credential vault. The
+agent writes the relay address with that secret (`/mcp/<secret>`) into the
+Claude, Codex and Cursor settings it manages, and the relay serves no other
+MCP address. The secret is not the member's token. It stays on this machine;
+the relay does not send it to the gateway. If the vault cannot be read or
+written, the relay keeps the plain `/mcp` address.
+
+What the secret does not stop: a program that runs as the signed-in user can
+read those settings files and call the relay. The secret keeps out other
+operating-system users and programs that cannot read the user's files. The
+vault protects the bearer bytes; it does not isolate same-user callers.
+
+Known gap: if the vault fails on a later start, the agent falls back to the
+plain address and rewrites the managed settings to match. An AI tool that is
+already open keeps the secret address and gets `404` until it is restarted.
+
+After an update that first adds the secret, an AI tool that is already open
+still has the old address and gets `403` until it is restarted.
 
 ## Local checks
 

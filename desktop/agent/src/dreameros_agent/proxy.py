@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
@@ -16,7 +17,7 @@ _HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authori
 class ProxyServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, *, token_provider: Callable[[], str | None], installation_id: str, agent_version: str, on_mcp_success: Callable[[], None] | None = None, attestation_lock=None, client=None, remote_url: str = REMOTE_MCP_URL, rules_version: str = "unknown", rules_sha256: str = ""):
+    def __init__(self, address, *, token_provider: Callable[[], str | None], installation_id: str, agent_version: str, on_mcp_success: Callable[[], None] | None = None, attestation_lock=None, client=None, remote_url: str = REMOTE_MCP_URL, rules_version: str = "unknown", rules_sha256: str = "", path_secret: str | None = None):
         super().__init__(address, ProxyHandler)
         # The boot rules installed on this machine. Sent on every request so
         # the gateway can see an out-of-date machine, and named in the reply
@@ -30,6 +31,7 @@ class ProxyServer(ThreadingHTTPServer):
         self.on_mcp_success = on_mcp_success
         self.attestation_lock = attestation_lock or threading.Lock()
         self.remote_url = remote_url
+        self.path_secret = path_secret or None
         self.http = client or httpx.Client(timeout=httpx.Timeout(300.0, connect=10.0))
 
 
@@ -51,22 +53,40 @@ class ProxyHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if self.path.split("?", 1)[0] == "/mcp":
+        if self._route_mcp():
             self._proxy("GET")
-            return
-        self.send_error(404)
 
     def do_POST(self):  # noqa: N802
-        if self.path.split("?", 1)[0] != "/mcp":
-            self.send_error(404)
-            return
-        self._proxy("POST")
+        if self._route_mcp():
+            self._proxy("POST")
 
     def do_DELETE(self):  # noqa: N802
-        if self.path.split("?", 1)[0] != "/mcp":
+        if self._route_mcp():
+            self._proxy("DELETE")
+
+    def _route_mcp(self) -> bool:
+        """True when this request is for the relay's MCP address.
+
+        With a path secret, the only MCP address is /mcp/<secret>. This agent
+        writes the secret into each AI tool's settings, so a program that
+        cannot read the signed-in user's settings files cannot call the relay.
+        A program that runs as the same user can read those files; the secret
+        does not stop it. Sends 403 or 404 itself and returns False.
+        """
+        path = self.path.split("?", 1)[0]
+        secret = self.server.path_secret  # type: ignore[attr-defined]
+        if not secret:
+            if path == "/mcp":
+                return True
             self.send_error(404)
-            return
-        self._proxy("DELETE")
+            return False
+        if path == "/mcp" or path.startswith("/mcp/"):
+            if secrets.compare_digest(path.encode("utf-8"), f"/mcp/{secret}".encode("utf-8")):
+                return True
+            self.send_error(403, "DreamerOS relay address changed. Restart your AI tool so it reads its new settings")
+            return False
+        self.send_error(404)
+        return False
 
     def _is_local_caller(self) -> bool:
         """True only for a local MCP client.
@@ -180,7 +200,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
         return
 
 
-def serve_proxy(token_provider: Callable[[], str | None], installation_id: str, *, agent_version: str, on_mcp_success: Callable[[], None] | None = None, attestation_lock=None, port: int = 18765, rules_version: str = "unknown", rules_sha256: str = "") -> ProxyServer:
-    server = ProxyServer(("127.0.0.1", port), token_provider=token_provider, installation_id=installation_id, agent_version=agent_version, on_mcp_success=on_mcp_success, attestation_lock=attestation_lock, rules_version=rules_version, rules_sha256=rules_sha256)
+def serve_proxy(token_provider: Callable[[], str | None], installation_id: str, *, agent_version: str, on_mcp_success: Callable[[], None] | None = None, attestation_lock=None, port: int = 18765, rules_version: str = "unknown", rules_sha256: str = "", path_secret: str | None = None) -> ProxyServer:
+    server = ProxyServer(("127.0.0.1", port), token_provider=token_provider, installation_id=installation_id, agent_version=agent_version, on_mcp_success=on_mcp_success, attestation_lock=attestation_lock, rules_version=rules_version, rules_sha256=rules_sha256, path_secret=path_secret)
     threading.Thread(target=server.serve_forever, name="dreameros-mcp-proxy", daemon=True).start()
     return server
