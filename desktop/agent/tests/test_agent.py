@@ -401,6 +401,55 @@ class DesktopAgentTests(unittest.TestCase):
             server.shutdown(); server.server_close(); thread.join(timeout=2)
         self.assertEqual(verified, [])
 
+    def test_proxy_sends_the_local_rules_version(self):
+        seen = {}
+
+        class FakeRemote:
+            def build_request(self, method, url, headers, content):
+                seen.update(headers=headers)
+                return httpx.Request(method, url, headers=headers, content=content)
+
+            def send(self, request, stream=False):
+                return httpx.Response(200, content=b'{"ok":true}', request=request)
+
+        server = ProxyServer(("127.0.0.1", 0), token_provider=lambda: "vault-token", installation_id="123e4567-e89b-12d3-a456-426614174000", agent_version="0.2.0", client=FakeRemote(), rules_version="v2.7.0", rules_sha256="2b7ca60c" + "0" * 56)
+        import threading
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            response = httpx.post(f"http://127.0.0.1:{server.server_port}/mcp", content=b"{}", timeout=2)
+            self.assertEqual(response.status_code, 200)
+        finally:
+            server.shutdown(); server.server_close(); thread.join(timeout=2)
+        self.assertEqual(seen["headers"]["X-DreamerOS-Rules-Version"], "v2.7.0")
+
+    def test_proxy_names_local_rules_when_the_gateway_is_unreachable(self):
+        verified = []
+
+        class DownRemote:
+            def build_request(self, method, url, headers, content):
+                return httpx.Request(method, url, headers=headers, content=content)
+
+            def send(self, request, stream=False):
+                raise httpx.ConnectError("gateway down", request=request)
+
+        server = ProxyServer(("127.0.0.1", 0), token_provider=lambda: "vault-token", installation_id="123e4567-e89b-12d3-a456-426614174000", agent_version="0.2.0", on_mcp_success=lambda: verified.append(True), client=DownRemote(), rules_version="v2.7.0", rules_sha256="2b7ca60c" + "0" * 56)
+        import threading
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            response = httpx.post(f"http://127.0.0.1:{server.server_port}/mcp", content=b'{"jsonrpc":"2.0","id":7,"method":"tools/list"}', timeout=2)
+        finally:
+            server.shutdown(); server.server_close(); thread.join(timeout=2)
+        self.assertEqual(response.status_code, 503)
+        reply = response.json()
+        self.assertEqual(reply["id"], 7)
+        self.assertEqual(reply["error"]["code"], -32003)
+        self.assertIn("boot canon v2.7.0 (2b7ca60c)", reply["error"]["message"])
+        self.assertIn("not checked by DreamerOS", reply["error"]["message"])
+        self.assertNotIn("vault-token", response.text)
+        self.assertEqual(verified, [])
+
     def test_receipt_verification_retries_after_an_intervening_heartbeat(self):
         calls = []
 

@@ -16,8 +16,14 @@ _HOP_HEADERS = {"connection", "keep-alive", "proxy-authenticate", "proxy-authori
 class ProxyServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, *, token_provider: Callable[[], str | None], installation_id: str, agent_version: str, on_mcp_success: Callable[[], None] | None = None, attestation_lock=None, client=None, remote_url: str = REMOTE_MCP_URL):
+    def __init__(self, address, *, token_provider: Callable[[], str | None], installation_id: str, agent_version: str, on_mcp_success: Callable[[], None] | None = None, attestation_lock=None, client=None, remote_url: str = REMOTE_MCP_URL, rules_version: str = "unknown", rules_sha256: str = ""):
         super().__init__(address, ProxyHandler)
+        # The boot rules installed on this machine. Sent on every request so
+        # the gateway can see an out-of-date machine, and named in the reply
+        # when the gateway cannot be reached, so the app knows which rules
+        # still apply. Version and hash only: never a secret.
+        self.rules_version = rules_version or "unknown"
+        self.rules_sha256 = rules_sha256 or ""
         self.token_provider = token_provider
         self.installation_id = installation_id
         self.agent_version = agent_version
@@ -76,16 +82,23 @@ class ProxyHandler(BaseHTTPRequestHandler):
         headers = {key: value for key, value in self.headers.items() if key.lower() not in _HOP_HEADERS and key.lower() not in {"authorization", "x-dreameros-installation"}}
         headers["Authorization"] = f"Bearer {token}"
         headers["X-DreamerOS-Installation"] = self.server.installation_id  # type: ignore[attr-defined]
+        headers["X-DreamerOS-Rules-Version"] = self.server.rules_version  # type: ignore[attr-defined]
         request = self.server.http.build_request(method, self.server.remote_url, headers=headers, content=body)  # type: ignore[attr-defined]
         try:
             with self.server.attestation_lock:  # type: ignore[attr-defined]
-                response = self.server.http.send(request, stream=True)  # type: ignore[attr-defined]
+                try:
+                    response = self.server.http.send(request, stream=True)  # type: ignore[attr-defined]
+                except (httpx.HTTPError, OSError):
+                    response = None
                 callback = self.server.on_mcp_success  # type: ignore[attr-defined]
-                if callback is not None and 200 <= response.status_code < 300:
+                if response is not None and callback is not None and 200 <= response.status_code < 300:
                     try:
                         callback()
                     except (httpx.HTTPError, OSError, RuntimeError):
                         pass
+            if response is None:
+                self._gateway_unreachable(body)
+                return
             self.send_response(response.status_code)
             for key, value in response.headers.items():
                 if key.lower() not in _HOP_HEADERS:
@@ -100,11 +113,54 @@ class ProxyHandler(BaseHTTPRequestHandler):
             if not self.wfile.closed:
                 self.close_connection = True
 
+    def _gateway_unreachable(self, body: bytes | None) -> None:
+        """Answer locally when the gateway cannot be reached.
+
+        Before this, the relay closed the connection with no reply, so the
+        app saw a bare network error and could not tell its user what
+        happened. Now the app gets a JSON-RPC error naming the rules that
+        stay in force on this machine, and a plain note that answers are
+        not checked by DreamerOS until the gateway is back.
+        """
+        request_id = None
+        if body:
+            try:
+                parsed = json.loads(body)
+                if isinstance(parsed, dict):
+                    request_id = parsed.get("id")
+            except ValueError:
+                request_id = None
+        version = self.server.rules_version  # type: ignore[attr-defined]
+        sha = (self.server.rules_sha256 or "")[:8]  # type: ignore[attr-defined]
+        rules = f"DreamerOS boot canon {version}" + (f" ({sha})" if sha else "")
+        payload = json.dumps({
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "error": {
+                "code": -32003,
+                "message": (
+                    "DreamerOS gateway cannot be reached right now. The rules installed on "
+                    f"this machine stay in force: {rules}. Answers are not checked by "
+                    "DreamerOS until the gateway is back; say so to the user."
+                ),
+                "data": {"reason": "gateway_unreachable", "rules_version": version},
+            },
+        }).encode()
+        if self.wfile.closed:
+            return
+        self.send_response(503)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(payload)
+        self.wfile.flush()
+
     def log_message(self, *_args):
         return
 
 
-def serve_proxy(token_provider: Callable[[], str | None], installation_id: str, *, agent_version: str, on_mcp_success: Callable[[], None] | None = None, attestation_lock=None, port: int = 18765) -> ProxyServer:
-    server = ProxyServer(("127.0.0.1", port), token_provider=token_provider, installation_id=installation_id, agent_version=agent_version, on_mcp_success=on_mcp_success, attestation_lock=attestation_lock)
+def serve_proxy(token_provider: Callable[[], str | None], installation_id: str, *, agent_version: str, on_mcp_success: Callable[[], None] | None = None, attestation_lock=None, port: int = 18765, rules_version: str = "unknown", rules_sha256: str = "") -> ProxyServer:
+    server = ProxyServer(("127.0.0.1", port), token_provider=token_provider, installation_id=installation_id, agent_version=agent_version, on_mcp_success=on_mcp_success, attestation_lock=attestation_lock, rules_version=rules_version, rules_sha256=rules_sha256)
     threading.Thread(target=server.serve_forever, name="dreameros-mcp-proxy", daemon=True).start()
     return server
